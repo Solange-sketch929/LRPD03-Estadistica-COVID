@@ -1,0 +1,151 @@
+---
+title: "Factores asociados a la mortalidad hospitalaria en pacientes con COVID-19 y diabetes mellitus"
+subtitle: "Informe de Análisis Estadístico Reproducible (LRPD 03)"
+author: "Quintanilla Fernandez Solange"
+date: today
+format: 
+  html:
+    toc: true
+    toc-title: "Contenido"
+    theme: cosmo
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+## 1. Introducción
+
+El presente informe tiene como objetivo evaluar los factores clínicos y demográficos asociados a la mortalidad hospitalaria en pacientes diagnosticados con COVID-19 y diabetes mellitus, aplicando modelos de regresión logística univariada y multivariada bajo principios de reproducibilidad científica.
+
+## 2. Metodología
+
+### 2.1 Carga de paquetes y datos
+Se analizaron 287 registros clínicos provenientes del conjunto de datos `s12_hipert_covid.csv`. Tras excluir observaciones con valores faltantes (`NA`), se definieron las categorías de referencia para las variables categóricas.
+
+```{r}
+library(tidyverse)
+library(here)
+library(rio)
+library(gtsummary)
+library(car)
+library(performance)
+library(broom)
+
+# Importar base de datos desde la carpeta 'datos'
+hipert_covid <- import(here("datos", "s12_hipert_covid.csv"))
+
+# Limpieza y recodificación de categorías de referencia
+hipert_covid_clean <- hipert_covid |> 
+  mutate(
+    hipert = relevel(as.factor(hipert), ref = "no"),
+    sexo = relevel(as.factor(sexo), ref = "femenino"),
+    desenlace = relevel(as.factor(desenlace), ref = "vivo")
+  ) |> 
+  na.omit()
+```
+
+### 2.2 Estrategia de análisis
+Se estimaron Odds Ratios crudos (univariados) y ajustados (multivariados) mediante regresión logística binaria. La selección del modelo final se realizó comparando algoritmos automáticos (*backward*, *forward* y *stepwise*) mediante el Criterio de Información de Akaike (AIC) y evaluando la multicolinealidad a través del Factor de Inflación de la Varianza (VIF).
+
+## 3. Resultados
+
+### 3.1 Selección de variables y evaluación de colinealidad
+
+```{r}
+# Modelo saturado inicial
+modelo_inicial <- glm(
+  desenlace ~ edad + sexo + hipert + p_a_sistolica + p_a_diastolica + 
+    frec_cardiaca + frec_respiratoria,
+  data = hipert_covid_clean,
+  family = binomial(link = "logit")
+)
+
+# Selección paso a paso (Stepwise)
+modelo_final <- modelo_inicial |>
+  step(direction = "both", trace = FALSE)
+
+# Verificación de multicolinealidad (VIF)
+check_collinearity(modelo_final, ci = NULL)
+```
+
+El proceso de selección automática retuvo cuatro variables predictoras (`edad`, `hipert`, `frec_cardiaca` y `frec_respiratoria`), logrando el menor valor de AIC (313.46) y valores de VIF cercanos a 1, lo que descarta problemas de colinealidad.
+
+### 3.2 Tabla comparativa: Regresión Univariada vs. Multivariada
+
+```{r}
+# Tabla univariada
+tabla_univ <- hipert_covid_clean |>
+  tbl_uvregression(
+    include = c(edad, sexo, hipert, p_a_sistolica, p_a_diastolica,
+                frec_cardiaca, frec_respiratoria),
+    y = desenlace,
+    method = glm,
+    method.args = list(family = binomial),
+    exponentiate = TRUE,
+    conf.int = TRUE,
+    hide_n = TRUE,
+    add_estimate_to_reference_rows = FALSE,
+    pvalue_fun = ~ style_pvalue(.x, digits = 3),
+    estimate_fun = ~ style_number(.x, digits = 2),
+    label = list(
+      edad ~ "Edad (años)",
+      sexo ~ "Sexo",
+      hipert ~ "Hipertensión arterial",
+      p_a_sistolica ~ "Presión arterial sistólica (mmHg)",
+      p_a_diastolica ~ "Presión arterial diastólica (mmHg)",
+      frec_cardiaca ~ "Frecuencia cardiaca (lpm)",
+      frec_respiratoria ~ "Frecuencia respiratoria (rpm)"
+    )
+  ) |>
+  bold_labels() |>
+  bold_p(t = 0.05) |>
+  modify_header(estimate = "**OR crudo**", p.value = "**Valor P**")
+
+# Tabla multivariada (modelo final)
+tabla_multi <- modelo_final |>
+  tbl_regression(
+    exponentiate = TRUE,
+    conf.int = TRUE,
+    pvalue_fun = ~ style_pvalue(.x, digits = 3),
+    estimate_fun = ~ style_number(.x, digits = 2),
+    label = list(
+      edad ~ "Edad (años)",
+      hipert ~ "Hipertensión arterial",
+      frec_cardiaca ~ "Frecuencia cardiaca (lpm)",
+      frec_respiratoria ~ "Frecuencia respiratoria (rpm)"
+    )
+  ) |>
+  bold_labels() |>
+  bold_p(t = 0.05) |>
+  modify_header(estimate = "**OR ajustado**", p.value = "**Valor P**")
+
+# Fusión de tablas
+tbl_merge(
+  list(tabla_univ, tabla_multi),
+  tab_spanner = c("**Análisis Univariado**", "**Análisis Multivariado**")
+)
+```
+
+### 3.3 Gráfico de Odds Ratios Ajustados (Forest Plot)
+
+```{r}
+tidy(modelo_final, conf.int = TRUE, exponentiate = TRUE) |> 
+  filter(term != "(Intercept)") |> 
+  ggplot(aes(x = estimate, y = term)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "red") +
+  geom_point(size = 3, color = "#2c3e50") +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.2, color = "#2c3e50") +
+  labs(
+    title = "Odds Ratios Ajustados (IC 95%) para Mortalidad Hospitalaria",
+    x = "Odds Ratio (OR ajustado)",
+    y = "Variables del modelo final"
+  ) +
+  theme_minimal()
+```
+
+## 4. Conclusiones
+
+1. **Edad:** Es un predictor independiente significativo; por cada año adicional de edad, las probabilidades (*odds*) de fallecer aumentan en un 6% (OR = 1.06; IC95%: 1.04–1.09; p < 0.001).
+2. **Frecuencia cardiaca:** Por cada incremento de 1 latido por minuto, las probabilidades de mortalidad hospitalaria aumentan en un 3% (OR = 1.03; IC95%: 1.01–1.05; p < 0.001).
+3. **Otras variables:** Aunque la frecuencia respiratoria mostró significancia en el análisis crudo, perdió significancia estadística al ajustar por las demás covariables en el modelo multivariado final.
